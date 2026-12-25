@@ -7,6 +7,7 @@ import { schema } from './schema.ts';
 export const pool = new pg.Pool({
   connectionString: config.databaseUrl,
   max: config.databasePoolSize,
+  connectionTimeoutMillis: 10_000, // fail and say so, rather than wait forever
   ssl: config.databaseSsl ? { rejectUnauthorized: false } : undefined,
 });
 // An idle connection dropping must not crash the process; the pool replaces it.
@@ -42,6 +43,7 @@ export async function migrate(): Promise<void> {
   // Usual case. Re-running the DDL would briefly lock busy tables at every serverless cold start.
   if (await applied(pool)) return;
   await tx(async (db) => {
+    await db.query(`SET LOCAL lock_timeout = '15s'`);
     await db.query('SELECT pg_advisory_xact_lock(727001)'); // several instances booting at once
     if (await applied(db)) return;
     await db.query(schema);

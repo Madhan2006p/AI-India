@@ -56,7 +56,12 @@ export async function buildApp(app: FastifyInstance): Promise<FastifyInstance> {
     api.get('/health', { schema: { tags: ['ops'], summary: 'Checks Postgres and Redis' } }, async (_req, reply) => {
       const [db, cache] = await Promise.allSettled([pool.query('SELECT 1'), redis.ping()]);
       const ok = db.status === 'fulfilled' && cache.status === 'fulfilled';
-      return reply.code(ok ? 200 : 503).send({ ok, postgres: db.status === 'fulfilled', redis: cache.status === 'fulfilled' });
+      const why = (r: PromiseSettledResult<unknown>) => // the code only: messages can contain host names
+        (r.status === 'rejected' ? String(r.reason?.code ?? r.reason?.name ?? 'error') : undefined);
+      return reply.code(ok ? 200 : 503).send({
+        ok, postgres: db.status === 'fulfilled', redis: cache.status === 'fulfilled',
+        postgres_error: why(db), redis_error: why(cache),
+      });
     });
     docsRoutes(api);
   });
