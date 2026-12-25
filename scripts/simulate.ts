@@ -30,22 +30,28 @@ const NEAR: Point = { lat: 12.9716, lng: 77.5946 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const jitter = (km: number): Point => ({ lat: NEAR.lat + (Math.random() - 0.5) * km / 55, lng: NEAR.lng + (Math.random() - 0.5) * km / 55 });
 
+const started = Date.now();
 const requestMs: number[] = [];
+const dropped: { second: number; code: string }[] = []; // requests that got no HTTP answer at all
 const failures = new Map<string, number>();
 async function api(method: string, path: string, who?: Actor, body?: unknown, headers: Record<string, string> = {}) {
   const raw = body === undefined ? undefined : JSON.stringify(body);
-  const started = performance.now();
+  const sent = performance.now();
   try {
     const res = await fetch(args.url + path, {
-      method, body: raw,
+      method, body: raw, signal: AbortSignal.timeout(15_000),
       headers: { ...(who && { authorization: `Bearer ${who.token}` }), ...(raw && { 'content-type': 'application/json' }), ...headers },
     });
     const json = await res.json() as any;
-    requestMs.push(performance.now() - started);
+    requestMs.push(performance.now() - sent);
     if (!res.ok) count(`${method} ${path.replace(/[0-9a-f-]{36}/g, ':id')} ${res.status} ${json.error?.code}`);
     return { ok: res.ok, body: json };
   } catch (err) {
-    count(`${method} ${path.replace(/[0-9a-f-]{36}/g, ':id')} ${(err as Error).message}`);
+    const cause = (err as { cause?: { code?: string; message?: string } }).cause;
+    const code = cause?.code ?? cause?.message ?? (err as Error).name;
+    count(`${method} ${path.replace(/[0-9a-f-]{36}/g, ':id')} network: ${code}`);
+    dropped.push({ second: Math.round((Date.now() - started) / 1000), code });
+    if (dropped.length <= 10) console.log(`  dropped at ${dropped.at(-1)!.second}s: ${method} ${code}`);
     return { ok: false, body: {} as any };
   }
 }
@@ -64,17 +70,24 @@ let overloaded = 0, ignored = 0, running = true;
 async function runOrder(i: number) {
   await sleep((i / ORDERS) * SPREAD_MS);
   const customer = customers[i % customers.length], restaurant = restaurants[i % restaurants.length];
-  const placed = await api('POST', '/api/orders', customer,
-    { restaurant_id: restaurant.id, items: [{ name: 'Thali', qty: 1 + (i % 3), price: 120 }], drop: jitter(4) }, { 'idempotency-key': randomUUID() });
+  const body = { restaurant_id: restaurant.id, items: [{ name: 'Thali', qty: 1 + (i % 3), price: 120 }], drop: jitter(4) };
+  const key = { 'idempotency-key': randomUUID() }; // the same key on a retry, so it cannot order twice
+  let placed = await api('POST', '/api/orders', customer, body, key);
+  for (let retry = 0; !placed.ok && retry < 3; retry++) placed = await api('POST', '/api/orders', customer, body, key);
   if (!placed.ok) return;
   const order: Tracked = { id: placed.body.id, customer, winners: new Set(), delivered: false };
   orders.set(order.id, order);
   if (i < 10) watchers.push(await watch(order));
   const event = { id: randomUUID(), type: 'payment.succeeded', data: { order_id: order.id, amount: placed.body.total } };
-  const t = Math.floor(Date.now() / 1000);
-  const v1 = createHmac('sha256', args.secret).update(`${t}.${JSON.stringify(event)}`).digest('hex');
-  await api('POST', '/api/payments/webhook', undefined, event, { 'x-signature': `t=${t},v1=${v1}` });
-  const ready = await api('POST', `/api/orders/${order.id}/status`, restaurant, { status: 'READY' });
+  // Like a real provider, send the same event again until it is acknowledged.
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const t = Math.floor(Date.now() / 1000);
+    const v1 = createHmac('sha256', args.secret).update(`${t}.${JSON.stringify(event)}`).digest('hex');
+    if ((await api('POST', '/api/payments/webhook', undefined, event, { 'x-signature': `t=${t},v1=${v1}` })).ok) break;
+    await sleep(500 * 2 ** attempt);
+  }
+  let ready = await api('POST', `/api/orders/${order.id}/status`, restaurant, { status: 'READY' });
+  if (!ready.ok) ready = await api('POST', `/api/orders/${order.id}/status`, restaurant, { status: 'READY' });
   if (ready.ok) order.readyAt = Date.now();
 }
 
@@ -82,7 +95,7 @@ async function runRider(rider: Actor) {
   let at = jitter(4);
   const mine = carrying.get(rider.id)!;
   const ignoredOffers = new Set<string>();
-  await sleep(Math.random() * 1000);
+  await sleep(Math.random() * PING_MS); // riders come online over one ping interval, not in one burst
   let lastPing = 0, lastPoll = 0, lastMove = Date.now();
   let stops: { order_id: string; type: string; lat: number; lng: number }[] = [];
 
@@ -137,9 +150,10 @@ async function runRider(rider: Actor) {
 
 /** Watch one order the way a customer would, and note what arrives. */
 async function watch(order: Tracked) {
-  const seen = { events: 0, locations: 0, statuses: new Set<string>() };
+  const seen = { events: 0, locations: 0, reconnects: 0, statuses: new Set<string>() };
   const abort = new AbortController();
-  void (async () => {
+  const finished = () => seen.statuses.has('DELIVERED') || abort.signal.aborted;
+  const listen = async () => {
     const res = await fetch(`${args.url}/api/orders/${order.id}/track`, { headers: { authorization: `Bearer ${order.customer.token}` }, signal: abort.signal });
     let buffer = '';
     for await (const chunk of res.body!.pipeThrough(new TextDecoderStream())) {
@@ -152,14 +166,19 @@ async function watch(order: Tracked) {
         seen.statuses.add(event.status);
       }
     }
-  })().catch(() => {});
+  };
+  void (async () => { // reconnect like a browser's EventSource
+    while (!finished()) {
+      await listen().catch(() => {});
+      if (!finished()) { seen.reconnects++; await sleep(1000); }
+    }
+  })();
   return { seen, stop: () => abort.abort() };
 }
 
-const started = Date.now();
 console.log(`${RIDERS} riders, ${ORDERS} orders over ${SPREAD_MS / 1000}s against ${args.url}`);
 const riderLoops = riders.map(runRider);
-await sleep(1500); // everyone online first
+await sleep(PING_MS + 1000); // everyone online first
 const placing = Promise.all(Array.from({ length: ORDERS }, (_, i) => runOrder(i)));
 
 const delivered = () => [...orders.values()].filter((o) => o.delivered).length;
@@ -196,9 +215,10 @@ Finished in ${Math.round((Date.now() - started) / 1000)}s
   offers ignored on purpose     ${ignored}
   READY to offer seen (ms)      p50 ${pct(offerWait, 0.5)}, p95 ${pct(offerWait, 0.95)}  (riders poll every ${POLL_MS} ms)
   HTTP latency (ms)             p50 ${pct(requestMs, 0.5).toFixed(0)}, p95 ${pct(requestMs, 0.95).toFixed(0)}, p99 ${pct(requestMs, 0.99).toFixed(0)}  (${requestMs.length} requests)
-  tracking streams              ${watchers.length}, ${watchers.filter((w) => w.seen.statuses.has('DELIVERED')).length} saw DELIVERED, ${watchers.reduce((n, w) => n + w.seen.events, 0)} events, ${watchers.reduce((n, w) => n + w.seen.locations, 0)} of them locations
+  tracking streams              ${watchers.length}, ${watchers.filter((w) => w.seen.statuses.has('DELIVERED')).length} saw DELIVERED, ${watchers.reduce((n, w) => n + w.seen.reconnects, 0)} reconnects, ${watchers.reduce((n, w) => n + w.seen.events, 0)} events, ${watchers.reduce((n, w) => n + w.seen.locations, 0)} of them locations
   failed requests               ${failures.size === 0 ? 'none' : ''}`);
 for (const [what, n] of failures) console.log(`    ${n} x ${what}`);
+if (dropped.length) console.log(`  network drops at second       ${[...new Set(dropped.map((d) => d.second))].join(', ')}`);
 
 const ok = double === 0 && overloaded === 0 && disagreements === 0 && delivered() === ORDERS;
 console.log(ok ? '\nPASS' : '\nFAIL');

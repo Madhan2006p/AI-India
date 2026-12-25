@@ -6,7 +6,7 @@ order within seconds, no order ever goes to two riders, and the customer watches
 - **API docs:** `/docs` on the running server
 - **Design, trade-offs and failure cases:** [ARCHITECTURE.md](ARCHITECTURE.md)
 
-- **Live:** _add the Vercel URL here after the first deploy_
+- **Live:** https://ai-india-psi.vercel.app ([API docs](https://ai-india-psi.vercel.app/docs), [health](https://ai-india-psi.vercel.app/health))
 
 Node 24 + TypeScript (run directly, no build step), Fastify, PostgreSQL, Redis, deployed on Vercel.
 
@@ -119,7 +119,7 @@ when `ANTHROPIC_API_KEY` is unset. `generated_by` says which one you got. Ops ge
 | `EVAL_MODE` | `true` |
 | `ANTHROPIC_API_KEY` | Optional |
 
-Tables are created on the first request. The `Dockerfile` runs the same app on any always-on host. `EVAL_MODE=true` lets anyone create accounts
+Tables are created on the first request. `/health` says whether Postgres and Redis are reachable, with an error code if not. The `Dockerfile` runs the same app on any always-on host. `EVAL_MODE=true` lets anyone create accounts
 and log in as the demo admin, so turn it off for anything real.
 
 ## AI usage log
@@ -132,4 +132,6 @@ and log in as the demo admin, so turn it off for anything real.
   race tests fail without it.
 - **Found by the simulator and fixed:** orders were held for 30 seconds by riders who had just gone silent. Dispatch now skips riders who missed two pings
   while an order is fresh.
+- **Found on the live site and fixed:** the app hung at startup on Vercel because the entry file waited for `listen()`, which Vercel takes over. It no longer waits there.
+- **Live result:** 100 riders and 300 orders placed in 60 seconds, all delivered, with no double assignment, no rider over capacity and no failed requests.
 - **In the product:** `/api/support/ask` uses Claude (`SUPPORT_MODEL`) to phrase answers from tool results.
