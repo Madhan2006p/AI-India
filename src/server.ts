@@ -1,4 +1,5 @@
-import { buildApp } from './build-app.ts';
+import Fastify from 'fastify'; // Vercel finds the entry file by this import, so it must stay here
+import { buildApp, serverOptions } from './build-app.ts';
 import { ensureAdmin } from './auth.ts';
 import { config } from './config.ts';
 import { seedDemoLogins } from './evaluation/demo.ts';
@@ -12,7 +13,7 @@ import { closeAllStreams } from './tracking/routes.ts';
 await migrate();
 await ensureAdmin();
 if (config.evalMode) await seedDemoLogins();
-const app = await buildApp();
+const app = await buildApp(Fastify(serverOptions));
 startDispatcher();
 const stopSweep = config.serverless ? () => {} : startOfflineSweep();
 await app.listen({ port: config.port, host: '0.0.0.0' });

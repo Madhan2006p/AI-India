@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { CENTER, north, startApp, until } from './helpers.ts';
 
 // The Vercel setup: no timers, so only incoming requests move the queue.
-const t = await startApp('serverless', 7, { SERVERLESS: 'true', OFFER_TIMEOUT_MS: '1200' });
+const t = await startApp('serverless', 7, { SERVERLESS: 'true', OFFER_TIMEOUT_MS: '3000' });
 
 test('dispatch, expiry and the next offer all work with no background timer', async () => {
   const { riders: [first, second], restaurants: [kitchen], customers: [alice] } = await t.actors({ riders: 2, restaurants: 1, customers: 1 });

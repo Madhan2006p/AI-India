@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { after } from 'node:test';
+import Fastify from 'fastify';
 import pg from 'pg';
 
 const BASE_DB = process.env.TEST_DATABASE_URL ?? 'postgres://tomato:tomato@127.0.0.1:5432/postgres';
@@ -39,14 +40,14 @@ export async function startApp(name: string, redisDb: number, env: Record<string
     ADMIN_EMAIL: 'admin@test.local', ADMIN_PASSWORD: 'admin-password', ...env,
   });
   // Imported only now, because config reads the environment when it loads.
-  const [{ buildApp }, { ensureAdmin }, { migrate, pool }, dispatcher, { redis }, { hub }, tracking, { signWebhook }] = await Promise.all([
+  const [{ buildApp, serverOptions }, { ensureAdmin }, { migrate, pool }, dispatcher, { redis }, { hub }, tracking, { signWebhook }] = await Promise.all([
     import('../src/build-app.ts'), import('../src/auth.ts'), import('../src/db.ts'), import('../src/dispatch/worker.ts'),
     import('../src/redis.ts'), import('../src/tracking/hub.ts'), import('../src/tracking/routes.ts'), import('../src/payments/routes.ts'),
   ]);
   await redis.flushdb();
   await migrate();
   await ensureAdmin();
-  const app = await buildApp();
+  const app = await buildApp(Fastify(serverOptions));
   const base = await app.listen({ port: 0, host: '127.0.0.1' });
   dispatcher.startDispatcher();
   after(async () => {

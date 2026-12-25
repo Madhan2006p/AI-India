@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import cors from '@fastify/cors';
 import swagger from '@fastify/swagger';
-import Fastify, { type FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyServerOptions } from 'fastify';
 import { authRoutes } from './auth.ts';
 import { config } from './config.ts';
 import { pool } from './db.ts';
@@ -16,14 +16,16 @@ import { riderRoutes } from './riders/routes.ts';
 import { supportRoutes } from './support/routes.ts';
 import { trackingRoutes } from './tracking/routes.ts';
 
-export async function buildApp(): Promise<FastifyInstance> {
-  const app = Fastify({
-    logger: { level: process.env.LOG_LEVEL ?? 'warn' },
-    trustProxy: true, // hosted behind a load balancer; req.ip is only used for login rate limits
-    genReqId: () => randomUUID(),
-    bodyLimit: 256 * 1024,
-    ajv: { customOptions: { coerceTypes: false, removeAdditional: false, allErrors: false, strict: false } },
-  });
+export const serverOptions: FastifyServerOptions = {
+  logger: { level: process.env.LOG_LEVEL ?? 'warn' },
+  trustProxy: true, // hosted behind a load balancer; req.ip is only used for login rate limits
+  genReqId: () => randomUUID(),
+  bodyLimit: 256 * 1024,
+  ajv: { customOptions: { coerceTypes: false, removeAdditional: false, allErrors: false, strict: false } },
+};
+
+/** Adds everything to a bare server made with `serverOptions`. */
+export async function buildApp(app: FastifyInstance): Promise<FastifyInstance> {
   // Response schemas document the API; plain JSON keeps every field instead of filtering by them.
   app.setSerializerCompiler(() => (data) => JSON.stringify(data));
   registerErrorHandling(app);
