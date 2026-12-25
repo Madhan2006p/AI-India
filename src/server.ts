@@ -37,8 +37,13 @@ if (config.serverless) {
 await buildApp(app);
 startDispatcher();
 const stopSweep = config.serverless ? () => {} : startOfflineSweep();
-await app.listen({ port: config.port, host: '0.0.0.0' });
-console.log(`Tomato Live on http://localhost:${config.port} (docs at /docs, eval hooks ${config.evalMode ? 'on' : 'off'})`);
+const listening = app.listen({ port: config.port, host: '0.0.0.0' });
+// Vercel takes over the listening socket itself and may never settle this promise. Waiting for it
+// there would stop this module from finishing loading, and every request would hang.
+if (!config.serverless) {
+  await listening;
+  console.log(`Tomato Live on http://localhost:${config.port} (docs at /docs, eval hooks ${config.evalMode ? 'on' : 'off'})`);
+}
 
 let stopping = false;
 async function shutdown(): Promise<void> {
